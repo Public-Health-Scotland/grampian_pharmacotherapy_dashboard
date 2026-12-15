@@ -1,0 +1,2685 @@
+---
+title: "Pharmacotherapy Activity Dashboard"
+format:
+  html:
+    theme: cosmo
+    toc: false
+    page-layout: full
+    embed-resources: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: prepare-and-embed-data
+#| results: asis
+
+library(tidyverse)
+library(readxl)
+library(janitor)
+library(jsonlite)
+
+# ============================================================
+# FILE LOCATIONS
+# ============================================================
+
+folder <- "//conf/LIST_analytics/Grampian/Aberdeen City/Pharmacotherapy Dashboard"
+
+data_file <- file.path(
+  folder,
+  "pharma_data_10_26.xlsx"
+)
+
+lookup_file <- file.path(
+  folder,
+  "read_codes.xlsx"
+)
+
+if (!file.exists(data_file)) {
+  stop("Data file not found: ", data_file)
+}
+
+if (!file.exists(lookup_file)) {
+  stop("Read Code file not found: ", lookup_file)
+}
+
+# ============================================================
+# IMPORT HISTORICAL DATA
+# ============================================================
+
+historical <- read_excel(
+  data_file,
+  sheet = "Data"
+) |>
+  clean_names()
+
+needed <- c(
+  "date",
+  "practice",
+  "band",
+  "role",
+  "code",
+  "level",
+  "activity"
+)
+
+missing_columns <- setdiff(
+  needed,
+  names(historical)
+)
+
+if (length(missing_columns)) {
+  stop(
+    "Missing columns: ",
+    paste(missing_columns, collapse = ", ")
+  )
+}
+
+# ============================================================
+# IMPORT READ CODE LOOKUP
+# ============================================================
+
+lookup <- read_excel(
+  lookup_file,
+  sheet = "Sheet1"
+) |>
+  clean_names() |>
+  transmute(
+    code = str_squish(as.character(code)),
+    activity_type = str_squish(as.character(activity))
+  ) |>
+  filter(
+    !is.na(code),
+    code != ""
+  ) |>
+  arrange(
+    is.na(activity_type) | activity_type == ""
+  ) |>
+  distinct(
+    code,
+    .keep_all = TRUE
+  )
+
+# ============================================================
+# PREPARE DASHBOARD DATA
+# ============================================================
+
+pharma_data <- historical |>
+  transmute(
+    activity_date = as.Date(date),
+
+    practice = str_squish(
+      as.character(practice)
+    ),
+
+    staff_role = str_squish(
+      as.character(role)
+    ),
+
+    staff_band = str_squish(
+      as.character(band)
+    ),
+
+    code = str_squish(
+      as.character(code)
+    ),
+
+    coding_level = case_when(
+      str_squish(as.character(level)) %in%
+        c("0", "Level 0") ~ "Level 0",
+
+      str_squish(as.character(level)) %in%
+        c("1", "Level 1") ~ "Level 1",
+
+      str_squish(as.character(level)) %in%
+        c("2", "Level 2") ~ "Level 2",
+
+      str_squish(as.character(level)) %in%
+        c("3", "Level 3") ~ "Level 3",
+
+      TRUE ~ str_squish(as.character(level))
+    ),
+
+    activity_count = suppressWarnings(
+      as.numeric(activity)
+    )
+  ) |>
+  left_join(
+    lookup,
+    by = "code"
+  ) |>
+  mutate(
+    activity_type = if_else(
+      is.na(activity_type) | activity_type == "",
+      code,
+      activity_type
+    )
+  ) |>
+  filter(
+    !is.na(activity_date),
+    !is.na(practice),
+    practice != "",
+    !is.na(activity_count)
+  ) |>
+  group_by(
+    activity_date,
+    practice,
+    staff_role,
+    staff_band,
+    code,
+    coding_level,
+    activity_type
+  ) |>
+  summarise(
+    activity_count = sum(activity_count),
+    .groups = "drop"
+  ) |>
+  mutate(
+    month = format(activity_date, "%Y-%m")
+  ) |>
+  select(
+    month,
+    practice,
+    staff_role,
+    staff_band,
+    code,
+    coding_level,
+    activity_type,
+    activity_count
+  )
+
+if (!nrow(pharma_data)) {
+  stop("No usable records")
+}
+
+# ============================================================
+# EMBED DATA IN HTML
+# ============================================================
+
+json_data <- jsonlite::toJSON(
+  pharma_data,
+  dataframe = "rows",
+  auto_unbox = TRUE,
+  na = "null",
+  digits = NA
+)
+
+json_data <- gsub(
+  "<",
+  "\\u003c",
+  json_data,
+  fixed = TRUE
+)
+
+cat(
+  '<script id="pharma-data" type="application/json">',
+  json_data,
+  '</script>\n',
+  sep = ""
+)
+
+# ============================================================
+# CHECK UNMATCHED READ CODES
+# ============================================================
+
+unmatched <- pharma_data |>
+  filter(activity_type == code) |>
+  group_by(code) |>
+  summarise(
+    activity_count = sum(activity_count),
+    .groups = "drop"
+  )
+
+if (nrow(unmatched)) {
+  message(
+    "Read Codes without descriptions: ",
+    paste(unmatched$code, collapse = ", ")
+  )
+}
+```
+
+<style>
+
+/* ============================================================
+   PHS COLOURS
+   ============================================================ */
+
+:root {
+  --navy: #12436D;
+  --turquoise: #28A197;
+  --pink: #801650;
+  --orange: #F46A25;
+  --lightblue: #3E8ECC;
+  --ink: #233345;
+  --muted: #64748b;
+  --line: #dfe6ed;
+}
+
+body {
+  background: white;
+  color: var(--ink);
+}
+
+#title-block-header,
+main.content {
+  max-width: 1800px !important;
+  width: 100%;
+  margin: auto;
+}
+
+#title-block-header .title {
+  color: var(--navy);
+}
+
+/* ============================================================
+   MAIN LAYOUT
+   ============================================================ */
+
+.layout {
+  display: grid;
+  grid-template-columns: 235px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+/* ============================================================
+   SIDEBAR
+   ============================================================ */
+
+.sidebar {
+  position: sticky;
+  top: 12px;
+  max-height: 95vh;
+  overflow: auto;
+  background: #f5f7f9;
+  border-right: 1px solid var(--line);
+  padding: 18px;
+  border-radius: 6px;
+}
+
+.sidebar h2 {
+  font-size: 1.1rem;
+  color: var(--navy);
+}
+
+.sidebar label {
+  display: block;
+  font-size: .88rem;
+  font-weight: 600;
+  margin: 12px 0 4px;
+}
+
+.sidebar select {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #bdcad6;
+  border-radius: 5px;
+  background: white;
+}
+
+.sidebar button {
+  width: 100%;
+  padding: 10px;
+  background: var(--navy);
+  color: white;
+  border: 0;
+  border-radius: 5px;
+  margin-top: 16px;
+}
+
+.sidebar small {
+  display: block;
+  margin-top: 12px;
+  font-size: .78rem;
+  color: var(--muted);
+}
+
+/* ============================================================
+   TABS
+   ============================================================ */
+
+.section-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+  margin-bottom: 18px;
+}
+
+.section-nav button {
+  background: #f5f7f9;
+  border: 0;
+  border-radius: 5px 5px 0 0;
+  padding: 10px 12px;
+  color: var(--navy);
+  font-size: .88rem;
+  cursor: pointer;
+}
+
+.section-nav button.active {
+  background: var(--navy);
+  color: white;
+  font-weight: 650;
+}
+
+.panel {
+  display: none;
+}
+
+.panel.active {
+  display: block;
+}
+
+.panel h2 {
+  font-size: 1.45rem;
+  color: var(--navy);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+}
+
+/* ============================================================
+   HEADLINE CARDS
+   ============================================================ */
+
+.grid4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.kpi {
+  color: white;
+  padding: 17px;
+  border-radius: 8px;
+  min-height: 125px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.kpi span {
+  font-size: .95rem;
+}
+
+.kpi strong {
+  font-size: 2rem;
+  line-height: 1.1;
+}
+
+.kpi small {
+  font-size: .8rem;
+  opacity: .9;
+}
+
+/* ============================================================
+   CHART LEFT, INTERPRETATION RIGHT
+   ============================================================ */
+
+.row {
+  display: grid;
+
+  grid-template-columns:
+    minmax(0, 65fr)
+    minmax(260px, 35fr);
+
+  gap: 16px;
+  margin: 18px 0 28px;
+  align-items: stretch;
+}
+
+.card {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: white;
+  padding: 16px;
+  min-width: 0;
+}
+
+.card h3 {
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--navy);
+  margin: 0 0 12px;
+}
+
+/* ============================================================
+   CHARTS
+   ============================================================ */
+
+/* Centre charts within their cards */
+
+.chart {
+  width: 100%;
+  min-height: 380px;
+  overflow-x: hidden;
+  padding: 4px;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.chart svg {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* ============================================================
+   ORIGINAL OJS NARRATIVE STYLE
+   ============================================================ */
+
+.narrative {
+  font-size: .88rem;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.narrative h4 {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0 0 .5rem;
+}
+
+.narrative p {
+  font-size: .88rem;
+  line-height: 1.4;
+  margin: 0 0 .75rem;
+}
+
+.narrative strong {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.narrative .alert {
+  font-size: .82rem;
+  line-height: 1.3;
+  padding: .6rem;
+  background: #f8f9fa;
+  border: 1px solid #e5e7eb;
+  border-radius: 5px;
+}
+
+/* ============================================================
+   LEGENDS
+   ============================================================ */
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: .8rem;
+  margin-top: 10px;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+}
+
+/* ============================================================
+   DATA TABLE
+   ============================================================ */
+
+.table-wrap {
+  max-height: 650px;
+  overflow: auto;
+}
+
+table.data {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: .83rem;
+}
+
+table.data th,
+table.data td {
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+table.data th {
+  position: sticky;
+  top: 0;
+  background: #eaf1f7;
+  cursor: pointer;
+}
+
+td.num {
+  text-align: right !important;
+}
+
+.empty {
+  padding: 25px;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* ============================================================
+   RESPONSIVE LAYOUT
+   ============================================================ */
+
+@media (max-width: 1100px) {
+  .row {
+    grid-template-columns: 1fr;
+  }
+
+  .grid4 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 850px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    position: static;
+    max-height: none;
+  }
+}
+
+@media (max-width: 550px) {
+  .grid4 {
+    grid-template-columns: 1fr;
+  }
+}
+
+</style>
+
+<!-- ============================================================
+     DASHBOARD STRUCTURE
+     ============================================================ -->
+
+<div class="layout">
+
+<aside class="sidebar">
+
+<h2>Explore activity</h2>
+
+<label for="startMonth">Reporting period: from</label>
+<select id="startMonth"></select>
+
+<label for="endMonth">Reporting period: to</label>
+<select id="endMonth"></select>
+
+<label for="practiceFilter">Practice</label>
+<select id="practiceFilter"></select>
+
+<label for="roleFilter">Staff role</label>
+<select id="roleFilter"></select>
+
+<label for="bandFilter">Staff band</label>
+<select id="bandFilter"></select>
+
+<label for="levelFilter">Coding level</label>
+<select id="levelFilter"></select>
+
+<label for="activityFilter">Activity type</label>
+<select id="activityFilter"></select>
+
+<button type="button" id="resetFilters">
+Reset filters
+</button>
+
+<small>
+Current month is the selected reporting-period end month.
+</small>
+
+</aside>
+
+<div class="content-area">
+
+<!-- ============================================================
+     NAVIGATION
+     ============================================================ -->
+
+<nav class="section-nav" aria-label="Dashboard sections">
+
+<button class="active" data-tab="overview">Overview</button>
+
+<button data-tab="total">1. Total activity</button>
+
+<button data-tab="complexity">2. Complexity</button>
+
+<button data-tab="workforce">3. Role and band</button>
+
+<button data-tab="types">4. Activity types</button>
+
+<button data-tab="practices">5. Practice contribution</button>
+
+<button data-tab="table">Data table</button>
+
+
+</nav>
+
+<!-- ============================================================
+     OVERVIEW
+     ============================================================ -->
+
+<section class="panel active" id="overview">
+
+<h2>Overview</h2>
+
+<div class="grid4">
+
+<div class="kpi" style="background:#12436D">
+<span>Total recorded activity</span>
+<strong id="kpiTotal">–</strong>
+<small>Selected reporting period</small>
+</div>
+
+<div class="kpi" style="background:#28A197">
+<span id="kpiMonthLabel">Current month activity</span>
+<strong id="kpiCurrent">–</strong>
+<small>Selected end month</small>
+</div>
+
+<div class="kpi" style="background:#801650">
+<span>Contributing practices</span>
+<strong id="kpiPractices">–</strong>
+<small id="kpiPracticesMonth">Selected end month</small>
+</div>
+
+<div class="kpi" style="background:#F46A25">
+<span>Activity at Levels 2 and 3</span>
+<strong id="kpiHigher">–</strong>
+<small>Selected period</small>
+</div>
+
+</div>
+
+<div class="row">
+
+<div class="card">
+<h3>Monthly activity trend</h3>
+<div class="chart" id="overviewTrend"></div>
+</div>
+
+<div class="card">
+<h3>Current headline</h3>
+<div class="narrative" id="overviewText"></div>
+</div>
+
+</div>
+
+</section>
+
+<!-- ============================================================
+     TOTAL ACTIVITY
+     ============================================================ -->
+
+<section class="panel" id="total">
+
+<h2>1. Total activity</h2>
+
+<div class="row">
+
+<div class="card">
+<h3>Monthly total activity</h3>
+<div class="chart" id="totalTrend"></div>
+</div>
+
+<div class="card">
+<h3>Trend interpretation</h3>
+<div class="narrative" id="totalText"></div>
+</div>
+
+</div>
+
+<div class="row">
+
+<div class="card">
+<h3>Practice activity in current month</h3>
+<div class="chart" id="totalPractice"></div>
+</div>
+
+<div class="card">
+<h3>Current-month interpretation</h3>
+<div class="narrative" id="totalPracticeText"></div>
+</div>
+
+</div>
+
+</section>
+
+<!-- ============================================================
+     COMPLEXITY
+     ============================================================ -->
+
+<section class="panel" id="complexity">
+
+<h2>2. Complexity</h2>
+
+<div class="row">
+
+<div class="card">
+<h3>Coding-level proportions by month</h3>
+<div class="chart" id="levelTrend"></div>
+</div>
+
+<div class="card">
+<h3>Trend interpretation</h3>
+<div class="narrative" id="levelText"></div>
+</div>
+
+</div>
+
+<div class="row">
+
+<div class="card">
+<h3>Coding levels in current month</h3>
+<div class="chart" id="levelCurrent"></div>
+</div>
+
+<div class="card">
+<h3>Current-month interpretation</h3>
+<div class="narrative" id="levelCurrentText"></div>
+</div>
+
+</div>
+
+</section>
+
+<!-- ============================================================
+     ROLE AND BAND
+     ============================================================ -->
+
+<section class="panel" id="workforce">
+
+<h2>3. Role and band</h2>
+
+<div class="row">
+
+<div class="card">
+<h3>Monthly activity by role</h3>
+<div class="chart" id="roleTrend"></div>
+</div>
+
+<div class="card">
+<h3>Trend interpretation</h3>
+<div class="narrative" id="roleText"></div>
+</div>
+
+</div>
+
+<div class="row">
+
+<div class="card">
+<h3>Activity by role in current month</h3>
+<div class="chart" id="roleCurrent"></div>
+</div>
+
+<div class="card">
+<h3>Current-month interpretation</h3>
+<div class="narrative" id="roleCurrentText"></div>
+</div>
+
+</div>
+
+<div class="row">
+
+<div class="card">
+<h3>Monthly activity by band</h3>
+<div class="chart" id="bandTrend"></div>
+</div>
+
+<div class="card">
+<h3>Trend interpretation</h3>
+<div class="narrative" id="bandText"></div>
+</div>
+
+</div>
+
+<div class="row">
+
+<div class="card">
+<h3>Activity by band in current month</h3>
+<div class="chart" id="bandCurrent"></div>
+</div>
+
+<div class="card">
+<h3>Current-month interpretation</h3>
+<div class="narrative" id="bandCurrentText"></div>
+</div>
+
+</div>
+
+</section>
+
+<!-- ============================================================
+     ACTIVITY TYPES
+     ============================================================ -->
+
+<section class="panel" id="types">
+
+<h2>4. Activity types</h2>
+
+<div class="row">
+
+<div class="card">
+<h3>Monthly trends for five leading activity types</h3>
+<div class="chart" id="typeTrend"></div>
+</div>
+
+<div class="card">
+<h3>Trend interpretation</h3>
+<div class="narrative" id="typeText"></div>
+</div>
+
+</div>
+
+<div class="row">
+
+<div class="card">
+<h3>Top 10 activity types</h3>
+<div class="chart" id="typeCurrent"></div>
+</div>
+
+<div class="card">
+<h3>Current-month interpretation</h3>
+<div class="narrative" id="typeCurrentText"></div>
+</div>
+
+</div>
+
+</section>
+
+<!-- ============================================================
+     PRACTICE CONTRIBUTION
+     ============================================================ -->
+
+<section class="panel" id="practices">
+
+<h2>5. Practice contribution</h2>
+
+<div class="row">
+
+<div class="card">
+<h3>Monthly trends for six leading practices</h3>
+<div class="chart" id="practiceTrend"></div>
+</div>
+
+<div class="card">
+<h3>Trend interpretation</h3>
+<div class="narrative" id="practiceText"></div>
+</div>
+
+</div>
+
+<div class="row">
+
+<div class="card">
+<h3>Current-month practice contribution</h3>
+<div class="chart" id="practiceCurrent"></div>
+</div>
+
+<div class="card">
+<h3>Current-month interpretation</h3>
+<div class="narrative" id="practiceCurrentText"></div>
+</div>
+
+</div>
+
+</section>
+
+<!-- ============================================================
+     DATA TABLE
+     ============================================================ -->
+
+<section class="panel" id="table">
+
+<h2>Data table</h2>
+
+<p>
+Summarised records matching the selected filters.
+Click a column heading to sort.
+</p>
+
+<div class="card">
+
+<p id="tableCount"></p>
+
+<div class="table-wrap" id="dataTable"></div>
+
+</div>
+
+</section>
+
+<!-- ============================================================
+     ABOUT
+     ============================================================ -->
+
+<section class="panel" id="about">
+
+<h2>About</h2>
+
+<div class="card">
+
+<p>
+This is a standalone interactive HTML dashboard.
+R prepares the pharmacotherapy data when the QMD is rendered.
+The filters and charts run in the browser without OJS or a web server.
+</p>
+
+<p>
+The current-month charts always refer to the month selected
+in the Reporting period: to filter.
+</p>
+
+<p>
+A month without matching records displays no data rather
+than substituting an earlier month.
+Monthly trends use the selected reporting period.
+</p>
+
+<p>
+Hover over a bar or bar segment to see its activity count.
+Coding-level proportion tooltips also show the percentage.
+</p>
+
+<p>
+Recorded activity is not a direct measure of staff productivity,
+service quality, staffing requirement or comparative practice
+performance.
+</p>
+
+<p>
+Differences may reflect population size, staffing, service models,
+coding and recording conventions, and submission completeness.
+</p>
+
+<p>
+New monthly data requires an updated workbook and a new render.
+The HTML embeds summarised data, so check authorisation
+before distributing it.
+</p>
+
+</div>
+
+</section>
+
+</div>
+</div>
+
+<script>
+(function () {
+"use strict";
+
+// ============================================================
+// IMPORT EMBEDDED DATA
+// ============================================================
+
+const source = document.getElementById("pharma-data");
+
+if (!source) {
+  throw new Error(
+    "Embedded pharma-data element not found. Check the R chunk output."
+  );
+}
+
+const rows = JSON.parse(
+  source.textContent
+).map(r => ({
+  ...r,
+  activity_count: Number(r.activity_count) || 0
+}));
+
+// ============================================================
+// HELPER FUNCTIONS
+// ============================================================
+
+const $ = id => document.getElementById(id);
+
+const colors = [
+  "#12436D",
+  "#28A197",
+  "#801650",
+  "#F46A25",
+  "#3E8ECC",
+  "#3F3685",
+  "#9B4393",
+  "#1E7F84",
+  "#83BB26",
+  "#C73918"
+];
+
+const fmt = n =>
+  new Intl.NumberFormat(
+    "en-GB",
+    { maximumFractionDigits: 0 }
+  ).format(n || 0);
+
+const pct = n =>
+  n == null || !Number.isFinite(n)
+    ? "Not available"
+    : new Intl.NumberFormat(
+        "en-GB",
+        {
+          style: "percent",
+          minimumFractionDigits: 1,
+          maximumFractionDigits: 1
+        }
+      ).format(n);
+
+const monthLabel = m => {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m || "")) {
+    return "No data";
+  }
+
+  const [y, mo] = m.split("-").map(Number);
+
+  return new Intl.DateTimeFormat(
+    "en-GB",
+    {
+      month: "long",
+      year: "numeric",
+      timeZone: "UTC"
+    }
+  ).format(
+    new Date(Date.UTC(y, mo - 1, 1))
+  );
+};
+
+const unique = a =>
+  [...new Set(
+    a.filter(v => v != null && v !== "")
+  )].sort(
+    (a, b) =>
+      String(a).localeCompare(
+        String(b),
+        "en-GB",
+        { numeric: true }
+      )
+  );
+
+const months = unique(
+  rows.map(r => r.month)
+);
+
+const sum = a =>
+  a.reduce(
+    (n, r) => n + r.activity_count,
+    0
+  );
+
+function aggregate(data, key) {
+  const m = new Map();
+
+  for (const r of data) {
+    m.set(
+      r[key],
+      (m.get(r[key]) || 0) + r.activity_count
+    );
+  }
+
+  return [...m].map(
+    ([name, total]) => ({
+      name: String(name ?? ""),
+      total
+    })
+  );
+}
+
+function element(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+
+  for (const [k, v] of Object.entries(attrs)) {
+    e.setAttribute(k, String(v));
+  }
+
+  if (text !== undefined) {
+    e.textContent = String(text);
+  }
+
+  return e;
+}
+
+function svgElement(tag, attrs = {}, text) {
+  const e = document.createElementNS(
+    "http://www.w3.org/2000/svg",
+    tag
+  );
+
+  for (const [k, v] of Object.entries(attrs)) {
+    e.setAttribute(k, String(v));
+  }
+
+  if (text !== undefined) {
+    e.textContent = String(text);
+  }
+
+  return e;
+}
+
+function add(svg, tag, attrs, text) {
+  const e = svgElement(tag, attrs, text);
+  svg.appendChild(e);
+  return e;
+}
+
+function tip(el, text) {
+  el.appendChild(
+    svgElement("title", {}, text)
+  );
+}
+
+function noData(id) {
+  $(id).replaceChildren(
+    element(
+      "div",
+      { class: "empty" },
+      "No records match the selected filters for this month."
+    )
+  );
+}
+
+// ============================================================
+// FILTER OPTIONS
+// ============================================================
+
+function options(
+  id,
+  values,
+  selected,
+  display = v => v
+) {
+  const el = $(id);
+  el.replaceChildren();
+
+  for (const v of values) {
+    el.appendChild(
+      element(
+        "option",
+        { value: v },
+        display(v)
+      )
+    );
+  }
+
+  el.value = selected;
+}
+
+options(
+  "startMonth",
+  months,
+  months[0],
+  monthLabel
+);
+
+options(
+  "endMonth",
+  months,
+  months[months.length - 1],
+  monthLabel
+);
+
+const filterKeys = [
+  ["practiceFilter", "practice"],
+  ["roleFilter", "staff_role"],
+  ["bandFilter", "staff_band"],
+  ["levelFilter", "coding_level"],
+  ["activityFilter", "activity_type"]
+];
+
+for (const [id, key] of filterKeys) {
+  options(
+    id,
+    [
+      "All",
+      ...unique(rows.map(r => r[key]))
+    ],
+    "All"
+  );
+}
+
+// ============================================================
+// ORIGINAL OJS NARRATIVE FORMATTING
+// ============================================================
+
+function narrative(
+  id,
+  title,
+  parts,
+  caution = ""
+) {
+  const root = $(id);
+
+  root.replaceChildren();
+
+  root.appendChild(
+    element("h4", {}, title)
+  );
+
+  const p = element("p");
+
+  for (const part of parts) {
+    if (typeof part === "string") {
+      p.appendChild(
+        document.createTextNode(part)
+      );
+    } else if (part.bold !== undefined) {
+      p.appendChild(
+        element(
+          "strong",
+          {},
+          part.bold
+        )
+      );
+    }
+  }
+
+  root.appendChild(p);
+
+  if (caution) {
+    root.appendChild(
+      element(
+        "div",
+        { class: "alert alert-light" },
+        caution
+      )
+    );
+  }
+}
+
+function missingNarrative(id) {
+  $(id).textContent =
+    "No records match the selected filters for this month.";
+}
+
+// ============================================================
+// ORIGINAL CURRENT-MONTH NARRATIVE
+// ============================================================
+
+function currentNarrative(
+  id,
+  data,
+  label,
+  currentTotal,
+  currentMonth,
+  caution = ""
+) {
+  if (!data.length) {
+    return missingNarrative(id);
+  }
+
+  const top = [...data].sort(
+    (a, b) => b.total - a.total
+  )[0];
+
+  narrative(
+    id,
+    monthLabel(currentMonth),
+    [
+      { bold: top.name },
+
+      ` recorded the largest ${label}: `,
+
+      { bold: fmt(top.total) },
+
+      " activities, or ",
+
+      {
+        bold: pct(
+          currentTotal > 0
+            ? top.total / currentTotal
+            : null
+        )
+      },
+
+      " of the current-month total."
+    ],
+    caution
+  );
+}
+
+// ============================================================
+// ORIGINAL TREND NARRATIVE
+// ============================================================
+
+function trendNarrative(id, data, label) {
+  if (!data.length) {
+    return missingNarrative(id);
+  }
+
+  const top = [...data].sort(
+    (a, b) => b.total - a.total
+  )[0];
+
+  narrative(
+    id,
+    "What does this show?",
+    [
+      { bold: top.name },
+
+      ` recorded the largest ${label} across the selected period: `,
+
+      { bold: fmt(top.total) },
+
+      " activities."
+    ]
+  );
+}
+
+// ============================================================
+// SVG CHART HELPERS
+// ============================================================
+
+function rootChart(id, height = 410) {
+  const container = $(id);
+
+  container.replaceChildren();
+
+  const width = 700;
+
+  const svg = svgElement(
+    "svg",
+    {
+      viewBox: `0 0 ${width} ${height}`,
+      role: "img",
+      "aria-label":
+        container.parentElement.querySelector("h3")
+          ?.textContent || "Activity chart"
+    }
+  );
+
+  container.appendChild(svg);
+
+  return { svg, width, height };
+}
+
+function grid(
+  svg,
+  L,
+  T,
+  R,
+  base,
+  max,
+  percentage = false
+) {
+  for (let i = 0; i <= 4; i++) {
+    const y =
+      base - (base - T) * i / 4;
+
+    add(
+      svg,
+      "line",
+      {
+        x1: L,
+        y1: y,
+        x2: R,
+        y2: y,
+        stroke: "#e4eaf0"
+      }
+    );
+
+    add(
+      svg,
+      "text",
+      {
+        x: L - 10,
+        y: y + 5,
+        "text-anchor": "end",
+        "font-size": 16,
+        fill: "#526274"
+      },
+      percentage
+        ? `${i * 25}%`
+        : fmt(max * i / 4)
+    );
+  }
+}
+
+// ============================================================
+// CHART LEGENDS
+// ============================================================
+
+function legend(id, categories) {
+  const box = element(
+    "div",
+    { class: "legend" }
+  );
+
+  categories.forEach((c, i) => {
+    const item = element(
+      "span",
+      { class: "legend-item" }
+    );
+
+    item.appendChild(
+      element(
+        "span",
+        {
+          class: "swatch",
+          style:
+            `background:${colors[i % colors.length]}`
+        }
+      )
+    );
+
+    item.appendChild(
+      element("span", {}, c)
+    );
+
+    box.appendChild(item);
+  });
+
+  $(id).appendChild(box);
+}
+
+// ============================================================
+// MONTHLY VERTICAL BAR CHARTS
+// ============================================================
+
+function verticalBars(id, data) {
+  if (!data.length) {
+    return noData(id);
+  }
+
+  const { svg, width, height } =
+    rootChart(id, 420);
+
+  const L = 85;
+  const R = 20;
+  const T = 20;
+  const B = 95;
+
+  const base = height - B;
+
+  const step =
+    (width - L - R) / data.length;
+
+  const max =
+    Math.max(
+      1,
+      ...data.map(r => r.total)
+    ) * 1.08;
+
+  grid(
+    svg,
+    L,
+    T,
+    width - R,
+    base,
+    max
+  );
+
+  data.forEach((d, i) => {
+    const x =
+      L + i * step + step * .14;
+
+    const h =
+      d.total / max * (base - T);
+
+    const bar = add(
+      svg,
+      "rect",
+      {
+        x,
+        y: base - h,
+        width: step * .72,
+        height: h,
+        fill: "#12436D"
+      }
+    );
+
+    tip(
+      bar,
+      `${monthLabel(d.name)}
+Recorded activity: ${fmt(d.total)}`
+    );
+
+    const tx =
+      x + step * .35;
+
+    add(
+      svg,
+      "text",
+      {
+        x: tx,
+        y: base + 15,
+        transform:
+          `rotate(-45 ${tx} ${base + 15})`,
+        "text-anchor": "end",
+        "font-size": 16,
+        fill: "#425466"
+      },
+      d.name
+    );
+  });
+}
+
+// ============================================================
+// HORIZONTAL BAR CHARTS
+// ============================================================
+
+function horizontalBars(id, data, color) {
+  if (!data.length) {
+    return noData(id);
+  }
+
+  const n = data.length;
+
+  const h = Math.max(
+    400,
+    80 + n * 38
+  );
+
+  const { svg, width } =
+    rootChart(id, h);
+
+  const L = 315;
+  const R = 20;
+  const T = 15;
+  const B = 40;
+
+  const step =
+    (h - T - B) / n;
+
+  const plotW =
+    width - L - R;
+
+  const max =
+    Math.max(
+      1,
+      ...data.map(d => d.total)
+    ) * 1.07;
+
+  for (let i = 0; i <= 4; i++) {
+    const x =
+      L + plotW * i / 4;
+
+    add(
+      svg,
+      "line",
+      {
+        x1: x,
+        y1: T,
+        x2: x,
+        y2: h - B,
+        stroke: "#e4eaf0"
+      }
+    );
+
+    add(
+      svg,
+      "text",
+      {
+        x,
+        y: h - 10,
+        "text-anchor": "middle",
+        "font-size": 15,
+        fill: "#526274"
+      },
+      fmt(max * i / 4)
+    );
+  }
+
+  data.forEach((d, i) => {
+    const y =
+      T + i * step + step * .15;
+
+    const bh =
+      step * .65;
+
+    const label =
+      d.name.length > 39
+        ? d.name.slice(0, 36) + "…"
+        : d.name;
+
+    add(
+      svg,
+      "text",
+      {
+        x: L - 10,
+        y: y + bh * .75,
+        "text-anchor": "end",
+        "font-size": 16,
+        fill: "#425466"
+      },
+      label
+    );
+
+    const bar = add(
+      svg,
+      "rect",
+      {
+        x: L,
+        y,
+        width: d.total / max * plotW,
+        height: bh,
+        fill: color
+      }
+    );
+
+    tip(
+      bar,
+      `${d.name}
+Recorded activity: ${fmt(d.total)}`
+    );
+  });
+}
+
+// ============================================================
+// STACKED MONTHLY CHARTS
+// ============================================================
+
+function stacked(
+  id,
+  data,
+  monthList,
+  key,
+  proportion = false,
+  categories = null
+) {
+  if (!data.length) {
+    return noData(id);
+  }
+
+  const cats = categories ||
+    unique(data.map(r => r[key]));
+
+  const { svg, width, height } =
+    rootChart(id, 430);
+
+  const L = 85;
+  const R = 20;
+  const T = 20;
+  const B = 95;
+
+  const base = height - B;
+
+  const step =
+    (width - L - R) / monthList.length;
+
+  const groups = monthList.map(
+    m => data.filter(r => r.month === m)
+  );
+
+  const totals = groups.map(sum);
+
+  const max = proportion
+    ? 1
+    : Math.max(1, ...totals) * 1.05;
+
+  grid(
+    svg,
+    L,
+    T,
+    width - R,
+    base,
+    max,
+    proportion
+  );
+
+  monthList.forEach((m, i) => {
+    let stackedHeight = 0;
+
+    cats.forEach((c, j) => {
+      const v = sum(
+        groups[i].filter(
+          r => r[key] === c
+        )
+      );
+
+      const fraction = proportion
+        ? (totals[i] ? v / totals[i] : 0)
+        : v;
+
+      const bh =
+        fraction / max * (base - T);
+
+      const x =
+        L + i * step + step * .12;
+
+      const y =
+        base - stackedHeight - bh;
+
+      const bar = add(
+        svg,
+        "rect",
+        {
+          x,
+          y,
+          width: step * .76,
+          height: bh,
+          fill: colors[j % colors.length]
+        }
+      );
+
+      tip(
+        bar,
+        `${monthLabel(m)}
+${c}: ${fmt(v)} activities${
+  proportion
+    ? "\nShare: " + pct(fraction)
+    : ""
+}`
+      );
+
+      stackedHeight += bh;
+    });
+
+    const x =
+      L + i * step + step * .45;
+
+    add(
+      svg,
+      "text",
+      {
+        x,
+        y: base + 15,
+        transform:
+          `rotate(-45 ${x} ${base + 15})`,
+        "text-anchor": "end",
+        "font-size": 16,
+        fill: "#425466"
+      },
+      m
+    );
+  });
+
+  legend(id, cats);
+}
+
+// ============================================================
+// MONTHLY LINE CHARTS
+// ============================================================
+
+function lines(
+  id,
+  data,
+  monthList,
+  key,
+  topN
+) {
+  if (!data.length) {
+    return noData(id);
+  }
+
+  const cats = aggregate(data, key)
+    .sort((a, b) => b.total - a.total)
+    .slice(0, topN)
+    .map(d => d.name);
+
+  const series = cats.map(
+    c => monthList.map(
+      m => sum(
+        data.filter(
+          r =>
+            r.month === m &&
+            String(r[key]) === c
+        )
+      )
+    )
+  );
+
+  const { svg, width, height } =
+    rootChart(id, 430);
+
+  const L = 85;
+  const R = 20;
+  const T = 20;
+  const B = 95;
+
+  const base = height - B;
+  const plotW = width - L - R;
+
+  const max =
+    Math.max(1, ...series.flat()) * 1.08;
+
+  const x = i =>
+    L + (
+      monthList.length === 1
+        ? plotW / 2
+        : i * plotW / (monthList.length - 1)
+    );
+
+  const y = v =>
+    base - v / max * (base - T);
+
+  grid(
+    svg,
+    L,
+    T,
+    width - R,
+    base,
+    max
+  );
+
+  monthList.forEach((m, i) => {
+    const px = x(i);
+
+    add(
+      svg,
+      "text",
+      {
+        x: px,
+        y: base + 15,
+        transform:
+          `rotate(-45 ${px} ${base + 15})`,
+        "text-anchor": "end",
+        "font-size": 16,
+        fill: "#425466"
+      },
+      m
+    );
+  });
+
+  series.forEach((values, j) => {
+    add(
+      svg,
+      "polyline",
+      {
+        points: values.map(
+          (v, i) => `${x(i)},${y(v)}`
+        ).join(" "),
+        fill: "none",
+        stroke: colors[j % colors.length],
+        "stroke-width": 3
+      }
+    );
+
+    values.forEach((v, i) => {
+      const dot = add(
+        svg,
+        "circle",
+        {
+          cx: x(i),
+          cy: y(v),
+          r: 4,
+          fill: colors[j % colors.length]
+        }
+      );
+
+      tip(
+        dot,
+        `${monthLabel(monthList[i])}
+${cats[j]}
+Recorded activity: ${fmt(v)}`
+      );
+    });
+  });
+
+  legend(id, cats);
+}
+
+// ============================================================
+// DATA TABLE
+// ============================================================
+
+let tableRows = [];
+let sortColumn = "Activity";
+let descending = true;
+
+function renderTable() {
+  const target = $("dataTable");
+  target.replaceChildren();
+
+  if (!tableRows.length) {
+    target.appendChild(
+      element(
+        "div",
+        { class: "empty" },
+        "No matching records."
+      )
+    );
+
+    $("tableCount").textContent =
+      "0 summarised rows.";
+
+    return;
+  }
+
+  const headers = [
+    "Month",
+    "Practice",
+    "Staff role",
+    "Band",
+    "Coding level",
+    "Code",
+    "Activity type",
+    "Activity"
+  ];
+
+  const table = element(
+    "table",
+    { class: "data" }
+  );
+
+  const thead = element("thead");
+  const headRow = element("tr");
+
+  headers.forEach(h => {
+    const th = element(
+      "th",
+      {},
+      h + (
+        sortColumn === h
+          ? (descending ? " ▼" : " ▲")
+          : ""
+      )
+    );
+
+    th.addEventListener("click", () => {
+      if (sortColumn === h) {
+        descending = !descending;
+      } else {
+        sortColumn = h;
+        descending = h === "Activity";
+      }
+
+      renderTable();
+    });
+
+    headRow.appendChild(th);
+  });
+
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+
+  const body = element("tbody");
+
+  const sorted = [...tableRows].sort(
+    (a, b) => {
+      const c = sortColumn === "Activity"
+        ? a.Activity - b.Activity
+        : String(
+            a[sortColumn] ?? ""
+          ).localeCompare(
+            String(b[sortColumn] ?? ""),
+            "en-GB",
+            { numeric: true }
+          );
+
+      return descending ? -c : c;
+    }
+  );
+
+  sorted.slice(0, 500).forEach(r => {
+    const tr = element("tr");
+
+    headers.forEach(h => {
+      tr.appendChild(
+        element(
+          "td",
+          h === "Activity"
+            ? { class: "num" }
+            : {},
+          h === "Activity"
+            ? fmt(r[h])
+            : r[h]
+        )
+      );
+    });
+
+    body.appendChild(tr);
+  });
+
+  table.appendChild(body);
+  target.appendChild(table);
+
+  $("tableCount").textContent =
+    `${fmt(tableRows.length)} summarised rows. ` +
+    "Showing up to 500; use filters to narrow the table.";
+}
+
+// ============================================================
+// UPDATE DASHBOARD
+// ============================================================
+
+function update() {
+  const start = $("startMonth").value;
+  const end = $("endMonth").value;
+
+  if (start > end) {
+    document.querySelectorAll(".chart")
+      .forEach(e => noData(e.id));
+
+    document.querySelectorAll(".narrative")
+      .forEach(
+        e => e.textContent =
+          "Select a start month on or before the end month."
+      );
+
+    [
+      "kpiTotal",
+      "kpiCurrent",
+      "kpiPractices",
+      "kpiHigher"
+    ].forEach(
+      id => $(id).textContent = "–"
+    );
+
+    tableRows = [];
+    renderTable();
+    return;
+  }
+
+  // ==========================================================
+  // FILTER DATA
+  // ==========================================================
+
+  const filtered = rows.filter(
+    r =>
+      r.month >= start &&
+      r.month <= end &&
+      filterKeys.every(
+        ([id, key]) =>
+          $(id).value === "All" ||
+          r[key] === $(id).value
+      )
+  );
+
+  const current = filtered.filter(
+    r => r.month === end
+  );
+
+  const selected = months.filter(
+    m => m >= start && m <= end
+  );
+
+  const periodTotal = sum(filtered);
+  const currentTotal = sum(current);
+
+  const higher = sum(
+    filtered.filter(
+      r =>
+        ["Level 2", "Level 3"].includes(
+          r.coding_level
+        )
+    )
+  );
+
+  const currentHigher = sum(
+    current.filter(
+      r =>
+        ["Level 2", "Level 3"].includes(
+          r.coding_level
+        )
+    )
+  );
+
+  // ==========================================================
+  // HEADLINE MEASURES
+  // ==========================================================
+
+  $("kpiTotal").textContent =
+    fmt(periodTotal);
+
+  $("kpiCurrent").textContent =
+    fmt(currentTotal);
+
+  $("kpiPractices").textContent =
+    fmt(
+      new Set(
+        current.map(r => r.practice)
+      ).size
+    );
+
+  $("kpiHigher").textContent =
+    pct(
+      periodTotal > 0
+        ? higher / periodTotal
+        : null
+    );
+
+  $("kpiMonthLabel").textContent =
+    monthLabel(end) + " activity";
+
+  $("kpiPracticesMonth").textContent =
+    monthLabel(end);
+
+  // ==========================================================
+  // MONTHLY TOTALS
+  // ==========================================================
+
+  const monthly = selected.map(
+    m => ({
+      name: m,
+      total: sum(
+        filtered.filter(r => r.month === m)
+      )
+    })
+  );
+
+  verticalBars(
+    "overviewTrend",
+    monthly
+  );
+
+  verticalBars(
+    "totalTrend",
+    monthly
+  );
+
+  // ==========================================================
+  // OVERVIEW - ORIGINAL OJS NARRATIVE
+  // ==========================================================
+
+  const previous =
+    selected.indexOf(end) > 0
+      ? monthly[selected.indexOf(end) - 1].total
+      : null;
+
+  const change =
+    previous > 0
+      ? (currentTotal - previous) / previous
+      : null;
+
+  if (current.length) {
+    narrative(
+      "overviewText",
+      monthLabel(end),
+      [
+        { bold: fmt(currentTotal) },
+
+        " activities were recorded. ",
+
+        change == null
+          ? "A comparable previous month is unavailable."
+          : `Activity was ${pct(Math.abs(change))} ` +
+            `${change >= 0 ? "higher" : "lower"} ` +
+            "than the previous month."
+      ]
+    );
+  } else {
+    missingNarrative("overviewText");
+  }
+
+  // ==========================================================
+  // TOTAL ACTIVITY - TREND INTERPRETATION
+  // ==========================================================
+
+  if (filtered.length) {
+    const peak = [...monthly].sort(
+      (a, b) => b.total - a.total
+    )[0];
+
+    narrative(
+      "totalText",
+      "What does this show?",
+      [
+        "Across the selected period, ",
+
+        { bold: fmt(periodTotal) },
+
+        " activities were recorded. ",
+
+        "The highest month was ",
+
+        { bold: monthLabel(peak.name) },
+
+        " with ",
+
+        { bold: fmt(peak.total) },
+
+        " activities."
+      ]
+    );
+  } else {
+    missingNarrative("totalText");
+  }
+
+  // ==========================================================
+  // TOTAL ACTIVITY - CURRENT MONTH
+  // ==========================================================
+
+  const currentPractice = aggregate(
+    current,
+    "practice"
+  );
+
+  horizontalBars(
+    "totalPractice",
+    [...currentPractice].sort(
+      (a, b) => a.total - b.total
+    ),
+    "#12436D"
+  );
+
+  currentNarrative(
+    "totalPracticeText",
+    currentPractice,
+    "practice volume",
+    currentTotal,
+    end
+  );
+
+  // ==========================================================
+  // COMPLEXITY - MONTHLY
+  // ==========================================================
+
+  stacked(
+    "levelTrend",
+    filtered,
+    selected,
+    "coding_level",
+    true,
+    [
+      "Level 0",
+      "Level 1",
+      "Level 2",
+      "Level 3"
+    ]
+  );
+
+  const levelAll = aggregate(
+    filtered,
+    "coding_level"
+  ).sort(
+    (a, b) => b.total - a.total
+  );
+
+  if (levelAll.length) {
+    narrative(
+      "levelText",
+      "What does this show?",
+      [
+        "The leading coding level was ",
+
+        { bold: levelAll[0].name },
+
+        ". Levels 2 and 3 represented ",
+
+        {
+          bold: pct(
+            periodTotal > 0
+              ? higher / periodTotal
+              : null
+          )
+        },
+
+        " of activity."
+      ]
+    );
+  } else {
+    missingNarrative("levelText");
+  }
+
+  // ============================================================
+// COMPLEXITY - CURRENT MONTH
+// ============================================================
+
+const levelOrder = [
+  "Level 0",
+  "Level 1",
+  "Level 2",
+  "Level 3"
+];
+
+horizontalBars(
+  "levelCurrent",
+
+  aggregate(
+    current,
+    "coding_level"
+  ).sort(
+    (a, b) =>
+      levelOrder.indexOf(a.name) -
+      levelOrder.indexOf(b.name)
+  ),
+
+  "#3E8ECC"
+);
+
+  if (current.length) {
+    narrative(
+      "levelCurrentText",
+      monthLabel(end),
+      [
+        { bold: fmt(currentHigher) },
+
+        " of ",
+
+        { bold: fmt(currentTotal) },
+
+        " activities were at Levels 2 or 3. ",
+
+        "This represented ",
+
+        {
+          bold: pct(
+            currentTotal > 0
+              ? currentHigher / currentTotal
+              : null
+          )
+        },
+
+        "."
+      ]
+    );
+  } else {
+    missingNarrative("levelCurrentText");
+  }
+
+  // ==========================================================
+  // ROLE - MONTHLY
+  // ==========================================================
+
+  stacked(
+    "roleTrend",
+    filtered,
+    selected,
+    "staff_role"
+  );
+
+  trendNarrative(
+    "roleText",
+    aggregate(
+      filtered,
+      "staff_role"
+    ),
+    "role volume"
+  );
+
+  // ==========================================================
+  // ROLE - CURRENT MONTH
+  // ==========================================================
+
+  const currentRoles = aggregate(
+    current,
+    "staff_role"
+  );
+
+  horizontalBars(
+    "roleCurrent",
+    [...currentRoles].sort(
+      (a, b) => a.total - b.total
+    ),
+    "#28A197"
+  );
+
+  currentNarrative(
+    "roleCurrentText",
+    currentRoles,
+    "role volume",
+    currentTotal,
+    end
+  );
+
+  // ==========================================================
+  // BAND - MONTHLY
+  // ==========================================================
+
+  stacked(
+    "bandTrend",
+    filtered,
+    selected,
+    "staff_band"
+  );
+
+  trendNarrative(
+    "bandText",
+    aggregate(
+      filtered,
+      "staff_band"
+    ),
+    "band volume"
+  );
+
+  // ==========================================================
+  // BAND - CURRENT MONTH
+  // ==========================================================
+
+  const currentBands = aggregate(
+    current,
+    "staff_band"
+  );
+
+  horizontalBars(
+    "bandCurrent",
+    [...currentBands].sort(
+      (a, b) => a.total - b.total
+    ),
+    "#3E8ECC"
+  );
+
+  currentNarrative(
+    "bandCurrentText",
+    currentBands,
+    "band volume",
+    currentTotal,
+    end
+  );
+
+  // ==========================================================
+  // ACTIVITY TYPES - MONTHLY
+  // ==========================================================
+
+  lines(
+    "typeTrend",
+    filtered,
+    selected,
+    "activity_type",
+    5
+  );
+
+  trendNarrative(
+    "typeText",
+    aggregate(
+      filtered,
+      "activity_type"
+    ),
+    "activity-type volume"
+  );
+
+  // ==========================================================
+  // ACTIVITY TYPES - CURRENT MONTH
+  // ==========================================================
+
+  const currentTypes = aggregate(
+    current,
+    "activity_type"
+  );
+
+  const topTen = [...currentTypes]
+    .sort(
+      (a, b) => b.total - a.total
+    )
+    .slice(0, 10)
+    .sort(
+      (a, b) => a.total - b.total
+    );
+
+  horizontalBars(
+    "typeCurrent",
+    topTen,
+    "#801650"
+  );
+
+  currentNarrative(
+    "typeCurrentText",
+    currentTypes,
+    "activity type",
+    currentTotal,
+    end,
+    "The top ten are based on the selected end month."
+  );
+
+  // ==========================================================
+  // PRACTICE CONTRIBUTION - MONTHLY
+  // ==========================================================
+
+  lines(
+    "practiceTrend",
+    filtered,
+    selected,
+    "practice",
+    6
+  );
+
+  trendNarrative(
+    "practiceText",
+    aggregate(
+      filtered,
+      "practice"
+    ),
+    "practice volume"
+  );
+
+  // ==========================================================
+  // PRACTICE CONTRIBUTION - CURRENT MONTH
+  // ==========================================================
+
+  horizontalBars(
+    "practiceCurrent",
+    [...currentPractice].sort(
+      (a, b) => a.total - b.total
+    ),
+    "#F46A25"
+  );
+
+  currentNarrative(
+    "practiceCurrentText",
+    currentPractice,
+    "practice contribution",
+    currentTotal,
+    end
+  );
+
+  // ==========================================================
+  // DATA TABLE
+  // ==========================================================
+
+  const grouped = new Map();
+
+  for (const r of filtered) {
+    const key = JSON.stringify([
+      r.month,
+      r.practice,
+      r.staff_role,
+      r.staff_band,
+      r.coding_level,
+      r.code,
+      r.activity_type
+    ]);
+
+    grouped.set(
+      key,
+      (grouped.get(key) || 0) +
+        r.activity_count
+    );
+  }
+
+  tableRows = [...grouped].map(
+    ([key, Activity]) => {
+      const [
+        m,
+        p,
+        role,
+        band,
+        level,
+        code,
+        type
+      ] = JSON.parse(key);
+
+      return {
+        "Month": monthLabel(m),
+        "Practice": p,
+        "Staff role": role,
+        "Band": band,
+        "Coding level": level,
+        "Code": code,
+        "Activity type": type,
+        "Activity": Activity
+      };
+    }
+  );
+
+  renderTable();
+}
+
+// ============================================================
+// FILTER EVENTS
+// ============================================================
+
+[
+  "startMonth",
+  "endMonth",
+  ...filterKeys.map(x => x[0])
+].forEach(
+  id => $(id).addEventListener(
+    "change",
+    update
+  )
+);
+
+// ============================================================
+// RESET FILTERS
+// ============================================================
+
+$("resetFilters").addEventListener(
+  "click",
+  () => {
+    $("startMonth").value = months[0];
+
+    $("endMonth").value =
+      months[months.length - 1];
+
+    filterKeys.forEach(
+      ([id]) => $(id).value = "All"
+    );
+
+    update();
+  }
+);
+
+// ============================================================
+// TAB NAVIGATION
+// ============================================================
+
+document.querySelectorAll(
+  "[data-tab]"
+).forEach(
+  b => b.addEventListener(
+    "click",
+    () => {
+      document.querySelectorAll(
+        "[data-tab]"
+      ).forEach(
+        x => x.classList.toggle(
+          "active",
+          x === b
+        )
+      );
+
+      document.querySelectorAll(
+        ".panel"
+      ).forEach(
+        p => p.classList.toggle(
+          "active",
+          p.id === b.dataset.tab
+        )
+      );
+    }
+  )
+);
+
+// ============================================================
+// INITIALISE DASHBOARD
+// ============================================================
+
+update();
+
+})();
+</script>
